@@ -18,7 +18,7 @@ const persistentCacheEntryLimit = 4096
 
 // persistentCacheVersion is raised when GGUFMeta gains a field, so entries
 // written without it are read again from the file.
-const persistentCacheVersion = 3
+const persistentCacheVersion = 4
 
 var defaultPersistentGuard = &persistentGenerationGuard{}
 var defaultCacheMu sync.RWMutex

@@ -41,6 +41,14 @@ type GGUFMeta struct {
 	SlidingWindowLayers uint32 `json:",omitempty"`
 	KeyLengthSWA        uint32 `json:",omitempty"`
 	ValueLengthSWA      uint32 `json:",omitempty"`
+	// PerLayerEmbeddingBytes is the size of the per-layer embedding table
+	// (per_layer_token_embd.weight) the model holds. The loader keeps that table
+	// in host memory and reads a row per token instead of holding it on the
+	// device, so it is part of the model's size and none of its VRAM residency.
+	// Zero when the model has no such table. Summed over every file of the
+	// model, since a split model or a table shipped on its own puts it in any
+	// one of them.
+	PerLayerEmbeddingBytes uint64 `json:",omitempty"`
 }
 
 // GGUFMetadataReader reads GGUF metadata from a URI (e.g. via HTTP Range).

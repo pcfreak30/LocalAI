@@ -34,6 +34,16 @@ var _ = Describe("DefaultGGUFReader", func() {
 		}))
 	})
 
+	It("reports the per-layer embedding table the loader keeps out of the device", func() {
+		server := serveGGUF(engramRemoteGGUF())
+
+		meta, err := vram.DefaultGGUFReader().ReadMetadata(context.Background(), server.URL+"/model.gguf")
+
+		Expect(err).NotTo(HaveOccurred())
+		// F32 [16, 8]: 128 elements, four bytes each.
+		Expect(meta.PerLayerEmbeddingBytes).To(Equal(uint64(512)))
+	})
+
 	It("reads the expert count of a mixture-of-experts model", func() {
 		server := serveGGUF(moeRemoteGGUF())
 
@@ -128,6 +138,38 @@ func malformedGGUFArray(itemLength uint64) []byte {
 	payload = binary.LittleEndian.AppendUint32(payload, uint32(gguf.GGUFMetadataValueTypeString))
 	payload = binary.LittleEndian.AppendUint64(payload, 1)
 	payload = binary.LittleEndian.AppendUint64(payload, itemLength)
+	return payload
+}
+
+// A split of a hybrid model: the per-layer embedding table (the one the loader
+// keeps in host memory) sits next to the ordinary weights.
+func engramRemoteGGUF() []byte {
+	payload := ggufHeaderWithTensors(2, 3)
+	payload = appendGGUFStringValue(payload, "general.architecture", "qwen4exp")
+	payload = appendGGUFUint32(payload, "qwen4exp.block_count", 40)
+	payload = appendGGUFUint32(payload, "qwen4exp.embedding_length", 5120)
+	payload = appendGGUFTensor(payload, "per_layer_token_embd.weight", gguf.GGMLTypeF32, 16, 8)
+	payload = appendGGUFTensor(payload, "token_embd.weight", gguf.GGMLTypeF32, 16, 8)
+	return payload
+}
+
+func ggufHeaderWithTensors(tensorCount, metadataCount uint64) []byte {
+	payload := make([]byte, 0, 128)
+	payload = binary.LittleEndian.AppendUint32(payload, uint32(gguf.GGUFMagicGGUFLe))
+	payload = binary.LittleEndian.AppendUint32(payload, uint32(gguf.GGUFVersionV3))
+	payload = binary.LittleEndian.AppendUint64(payload, tensorCount)
+	payload = binary.LittleEndian.AppendUint64(payload, metadataCount)
+	return payload
+}
+
+func appendGGUFTensor(payload []byte, name string, typ gguf.GGMLType, dimensions ...uint64) []byte {
+	payload = appendGGUFString(payload, name)
+	payload = binary.LittleEndian.AppendUint32(payload, uint32(len(dimensions)))
+	for _, dimension := range dimensions {
+		payload = binary.LittleEndian.AppendUint64(payload, dimension)
+	}
+	payload = binary.LittleEndian.AppendUint32(payload, uint32(typ))
+	payload = binary.LittleEndian.AppendUint64(payload, 0) // data offset, unused here
 	return payload
 }
 

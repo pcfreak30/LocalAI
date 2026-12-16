@@ -34,7 +34,7 @@ type modelProfile struct {
 // resolveProfile does all I/O: iterates files, fetches sizes and GGUF metadata.
 func resolveProfile(ctx context.Context, files []FileInput, sizeResolver SizeResolver, ggufReader GGUFMetadataReader) modelProfile {
 	var p modelProfile
-	var firstGGUFURI string
+	var ggufURIs []string
 
 	for i := range files {
 		f := &files[i]
@@ -52,14 +52,26 @@ func resolveProfile(ctx context.Context, files []FileInput, sizeResolver SizeRes
 		p.sizeBytes += uint64(sz)
 		if IsGGUF(f.URI) {
 			p.ggufSize += uint64(sz)
-			if firstGGUFURI == "" {
-				firstGGUFURI = f.URI
-			}
+			ggufURIs = append(ggufURIs, f.URI)
 		}
 	}
 
-	if p.ggufSize > 0 && ggufReader != nil && firstGGUFURI != "" {
-		p.meta, _ = ggufReader.ReadMetadata(ctx, firstGGUFURI)
+	if p.ggufSize > 0 && ggufReader != nil && len(ggufURIs) > 0 {
+		// The first header carries the architecture. A model can spread its
+		// weights over several files (split GGUFs, a table shipped on its own),
+		// and the per-layer embedding table can sit in any of them, so the other
+		// headers are read for that table alone. One file, the common case, costs
+		// no extra read; the cache keeps the rest.
+		p.meta, _ = ggufReader.ReadMetadata(ctx, ggufURIs[0])
+		if p.meta != nil {
+			for _, uri := range ggufURIs[1:] {
+				extra, err := ggufReader.ReadMetadata(ctx, uri)
+				if err != nil || extra == nil {
+					continue
+				}
+				p.meta.PerLayerEmbeddingBytes += extra.PerLayerEmbeddingBytes
+			}
+		}
 	}
 
 	return p
@@ -78,7 +90,9 @@ func computeVRAM(p modelProfile, ctxLen uint32, opts EstimateOptions) uint64 {
 		meta := p.meta
 		if meta != nil && (meta.BlockCount > 0 || meta.EmbeddingLength > 0) {
 			bitsK, bitsV := opts.kvBits()
-			M_model := p.ggufSize
+			// The per-layer embedding table is read out of host memory per
+			// token, never held on the device, so it is not VRAM weight.
+			M_model := subtractFloor(p.ggufSize, meta.PerLayerEmbeddingBytes)
 			M_KV, _ := kvCacheBytes(meta, ctxLen, bitsK, bitsV)
 			P := M_model * 2
 			M_overhead := uint64(0.02*float64(P) + 0.15*1e9)
@@ -97,6 +111,16 @@ func computeVRAM(p modelProfile, ctxLen uint32, opts EstimateOptions) uint64 {
 		return sizeOnlyVRAM(p.sizeBytes, ctxLen)
 	}
 	return 0
+}
+
+// subtractFloor removes part from total without underflowing: a header that
+// claims a table larger than the file it sits in leaves nothing to bill rather
+// than a wrapped-around size.
+func subtractFloor(total, part uint64) uint64 {
+	if part >= total {
+		return 0
+	}
+	return total - part
 }
 
 func sizeOnlyVRAM(sizeOnDisk uint64, ctxLen uint32) uint64 {

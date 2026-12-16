@@ -3,11 +3,20 @@ package vram
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	gguf "github.com/gpustack/gguf-parser-go"
 	"github.com/mudler/LocalAI/pkg/downloader"
 )
+
+// perLayerEmbeddingTensor is the per-layer embedding table of Qwen4 and the
+// other hybrid models that carry one (backend/cpp/llama-cpp/engram_metadata.h
+// names the same tensor). The loader keeps it out of the device, so the
+// estimator has to know its size to not bill it as VRAM.
+const perLayerEmbeddingTensor = `^per_layer_token_embd\.weight$`
+
+var perLayerEmbeddingTensorRe = regexp.MustCompile(perLayerEmbeddingTensor)
 
 type defaultGGUFReader struct{}
 
@@ -75,6 +84,9 @@ func ggufFileToMeta(f *gguf.GGUFFile) *GGUFMeta {
 	}
 	if meta.HeadCountKV == 0 {
 		meta.HeadCountKV = meta.HeadCount
+	}
+	for _, table := range f.TensorInfos.Search(perLayerEmbeddingTensorRe) {
+		meta.PerLayerEmbeddingBytes += table.Bytes()
 	}
 	return meta
 }
